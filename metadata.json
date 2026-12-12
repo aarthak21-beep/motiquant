@@ -1,0 +1,6 @@
+{
+  "name": "MotiQuant Pro",
+  "description": "Institutional NIFTY 50 EOD Options Chain Analytics Terminal with local SQLite storage, NSE CSV ingestion, Max Pain, PCR, Support & Resistance, and Historical Comparison.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
