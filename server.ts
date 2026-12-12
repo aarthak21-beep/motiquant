@@ -52,7 +52,14 @@ function sanitizeFilename(name: string): string {
 }
 
 function isValidIsoDate(val: unknown): val is string {
-  return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val);
+  if (typeof val !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(val)) return false;
+  const [year, month, day] = val.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
 }
 
 function toNullableNumber(val: unknown): number | null {
@@ -369,7 +376,11 @@ function createServerApp() {
         };
 
         if (!body || !isValidIsoDate(body.tradeDate) || !isValidIsoDate(body.expiryDate)) {
-          res.status(400).json({ error: 'Valid tradeDate and expiryDate (YYYY-MM-DD) are required.' });
+          res.status(400).json({ error: 'Valid calendar dates for tradeDate and expiryDate (YYYY-MM-DD) are required.' });
+          return;
+        }
+        if (body.expiryDate < body.tradeDate) {
+          res.status(400).json({ error: 'Expiry Date cannot be earlier than Trade Date.' });
           return;
         }
 
