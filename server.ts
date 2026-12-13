@@ -37,7 +37,7 @@ import type {
   TradingDayMeta,
 } from './src/types.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
 ensureDirectories();
