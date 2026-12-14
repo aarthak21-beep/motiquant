@@ -1,3 +1,10 @@
+import {
+  buildPairedStrikes,
+  calculateMaxPainCurve,
+  computeSummaryFromPaired,
+  buildSupportResistance,
+  buildBuildupSummary,
+} from "./server/analysis";
 export interface Env {
   MOTI_DB: D1Database;
   ALLOWED_ORIGINS?: string;
@@ -89,6 +96,81 @@ export default {
       if (url.pathname === "/api/health" && request.method === "GET") {
         await env.MOTI_DB.prepare("SELECT 1").first();
         return json({ ok: true, database: "cloudflare-d1", namespace: "mq_" }, 200, cors);
+      }
+      if (url.pathname === "/api/analytics" && request.method === "GET") {
+        const tradeDate = url.searchParams.get("tradeDate") || "";
+        const expiryDate = url.searchParams.get("expiryDate") || "";
+        const instrument = url.searchParams.get("instrument") || "NIFTY 50";
+        if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(tradeDate) || !/^\\d{4}-\\d{2}-\\d{2}$/.test(expiryDate)) {
+          return json({ error: "Valid tradeDate and expiryDate (YYYY-MM-DD) are required." }, 400, cors);
+        }
+        const [raw, day] = await Promise.all([
+          env.MOTI_DB.prepare(`SELECT * FROM mq_option_chain WHERE trade_date = ? AND expiry_date = ? AND instrument = ? ORDER BY strike_price ASC`).bind(tradeDate, expiryDate, instrument).all(),
+          env.MOTI_DB.prepare(`SELECT spot_price FROM mq_trading_days WHERE trade_date = ? AND expiry_date = ? AND instrument = ?`).bind(tradeDate, expiryDate, instrument).first<{spot_price:number|null}>(),
+        ]);
+        const spot = day?.spot_price ?? null;
+        const { paired, atmStrike } = buildPairedStrikes((raw.results || []) as never[], spot);
+        const { curve, maxPainStrike } = calculateMaxPainCurve(paired);
+        const summary = computeSummaryFromPaired(tradeDate, expiryDate, instrument, spot, paired, atmStrike, maxPainStrike);
+        const sr = buildSupportResistance(paired, summary.total_ce_oi, summary.total_pe_oi);
+        return json({
+          summary, strikes: paired, max_pain_curve: curve,
+          support_levels: sr.supportLevels, resistance_levels: sr.resistanceLevels,
+          concentration_zones: sr.concentrationZones, significant_additions: sr.significantAdditions,
+          significant_unwindings: sr.significantUnwindings, buildup_summary: buildBuildupSummary(paired),
+        }, 200, cors);
+      }
+      if (url.pathname === "/api/option-chain" && request.method === "GET") {
+        const tradeDate = url.searchParams.get("tradeDate") || "";
+        const expiryDate = url.searchParams.get("expiryDate") || "";
+        const instrument = url.searchParams.get("instrument") || "NIFTY 50";
+        if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(tradeDate) || !/^\\d{4}-\\d{2}-\\d{2}$/.test(expiryDate)) {
+          return json({ error: "Valid tradeDate and expiryDate are required." }, 400, cors);
+        }
+        const [raw, day] = await Promise.all([
+          env.MOTI_DB.prepare(`SELECT * FROM mq_option_chain WHERE trade_date = ? AND expiry_date = ? AND instrument = ? ORDER BY strike_price ASC`).bind(tradeDate, expiryDate, instrument).all(),
+          env.MOTI_DB.prepare(`SELECT spot_price FROM mq_trading_days WHERE trade_date = ? AND expiry_date = ? AND instrument = ?`).bind(tradeDate, expiryDate, instrument).first<{spot_price:number|null}>(),
+        ]);
+        const { paired, atmStrike } = buildPairedStrikes((raw.results || []) as never[], day?.spot_price ?? null);
+        const { maxPainStrike } = calculateMaxPainCurve(paired);
+        const summary = computeSummaryFromPaired(tradeDate, expiryDate, instrument, day?.spot_price ?? null, paired, atmStrike, maxPainStrike);
+        const sr = buildSupportResistance(paired, summary.total_ce_oi, summary.total_pe_oi);
+        const search = (url.searchParams.get("search") || "").trim();
+        const min = Number(url.searchParams.get("minStrike"));
+        const max = Number(url.searchParams.get("maxStrike"));
+        const sortBy = url.searchParams.get("sortBy") || "strike_price";
+        const desc = url.searchParams.get("sortDir") === "desc";
+        const pageSize = Math.min(200, Math.max(5, Number(url.searchParams.get("pageSize")) || 25));
+        const requestedPage = Math.max(1, Number(url.searchParams.get("page")) || 1);
+        const value = (r: typeof paired[number]): number => {
+          const fields: Record<string, number> = {
+            strike_price: r.strike_price, total_oi: r.total_oi,
+            ce_oi: r.ce?.oi ?? -Infinity, ce_change_in_oi: r.ce?.change_in_oi ?? -Infinity,
+            ce_volume: r.ce?.volume ?? -Infinity, ce_iv: r.ce?.iv ?? -Infinity, ce_ltp: r.ce?.ltp ?? -Infinity,
+            pe_oi: r.pe?.oi ?? -Infinity, pe_change_in_oi: r.pe?.change_in_oi ?? -Infinity,
+            pe_volume: r.pe?.volume ?? -Infinity, pe_iv: r.pe?.iv ?? -Infinity, pe_ltp: r.pe?.ltp ?? -Infinity,
+          };
+          return fields[sortBy] ?? r.strike_price;
+        };
+        let rows = paired.filter(r => (!search || String(r.strike_price).includes(search)) &&
+          (!Number.isFinite(min) || r.strike_price >= min) && (!Number.isFinite(max) || r.strike_price <= max));
+        rows = rows.sort((a,b) => (value(a)-value(b)) * (desc ? -1 : 1) || a.strike_price-b.strike_price);
+        const totalRows = rows.length, totalPages = Math.max(1, Math.ceil(totalRows/pageSize));
+        const page = Math.min(requestedPage,totalPages);
+        return json({ summary, rows: rows.slice((page-1)*pageSize,page*pageSize),
+          pagination:{page,pageSize,totalRows,totalPages} }, 200, cors);
+      }
+      if (url.pathname === "/api/historical/trend" && request.method === "GET") {
+        const expiryDate = url.searchParams.get("expiryDate") || "";
+        const instrument = url.searchParams.get("instrument") || "NIFTY 50";
+        if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(expiryDate)) return json({error:"Valid expiryDate (YYYY-MM-DD) is required."},400,cors);
+        const rows = await env.MOTI_DB.prepare(`SELECT td.trade_date, td.spot_price, ms.total_ce_oi, ms.total_pe_oi,
+          ms.total_ce_oi_change, ms.total_pe_oi_change, ms.total_ce_volume, ms.total_pe_volume,
+          ms.pcr_oi, ms.pcr_volume, ms.max_pain, ms.highest_ce_oi_strike, ms.highest_pe_oi_strike
+          FROM mq_trading_days td LEFT JOIN mq_market_summary ms ON td.trade_date=ms.trade_date
+          AND td.expiry_date=ms.expiry_date AND td.instrument=ms.instrument
+          WHERE td.expiry_date=? AND td.instrument=? ORDER BY td.trade_date ASC`).bind(expiryDate,instrument).all();
+        return json({expiry_date:expiryDate,instrument,points:rows.results || []},200,cors);
       }
       if (url.pathname === "/api/context" && request.method === "GET") {
         return json(await context(env.MOTI_DB), 200, cors);
