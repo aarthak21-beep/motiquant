@@ -377,7 +377,7 @@ export function recalculateMarketSummary(
   return summary;
 }
 
-function buildSupportResistance(
+export function buildSupportResistance(
   paired: PairedStrikeRow[],
   totalCeOi: number | null,
   totalPeOi: number | null
@@ -502,7 +502,7 @@ function buildSupportResistance(
   };
 }
 
-function buildBuildupSummary(paired: PairedStrikeRow[]): BuildupBucket[] {
+export function buildBuildupSummary(paired: PairedStrikeRow[]): BuildupBucket[] {
   const types: BuildupType[] = [
     'Long Buildup',
     'Short Buildup',
